@@ -457,7 +457,7 @@ func needsTruncation(limit int, v attribute.Value) bool {
 	return false
 }
 
-// truncate returns a truncated version of s such that it contains less than
+// truncate returns a truncated version of s such that it contains at most
 // the limit number of characters. Truncation is applied by returning the limit
 // number of valid characters contained in s.
 //
@@ -466,13 +466,13 @@ func needsTruncation(limit int, v attribute.Value) bool {
 // UTF-8 is supported. When truncating, all invalid characters are dropped
 // before applying truncation.
 //
-// If s already contains less than the limit number of bytes, it is returned
+// If s already contains at most the limit number of bytes, it is returned
 // unchanged. No invalid characters are removed.
 func truncate(limit int, s string) string {
 	// This prioritize performance in the following order based on the most
 	// common expected use-cases.
 	//
-	//  - Short values less than the default limit (128).
+	//  - Values whose byte length does not exceed the limit.
 	//  - Strings with valid encodings that exceed the limit.
 	//  - No limit.
 	//  - Strings with invalid encodings that exceed the limit.
@@ -492,13 +492,22 @@ func truncate(limit int, s string) string {
 			continue
 		}
 
+		// Range reports RuneError for both an invalid byte and a valid U+FFFD.
+		// Only a size-1 decoding indicates invalid UTF-8.
 		_, size := utf8.DecodeRuneInString(s[i:])
 		if size == 1 {
-			// Invalid encoding.
+			// Removing this byte makes len(s)-1 an upper bound for a rebuilt
+			// result. Keep the valid prefix before rescanning s[i:].
 			b.Grow(len(s) - 1)
 			_, _ = b.WriteString(s[:i])
 			s = s[i:]
 			break
+		}
+
+		// A valid U+FFFD still consumes one character of the limit.
+		count++
+		if count > limit {
+			return s[:i]
 		}
 	}
 
@@ -507,7 +516,9 @@ func truncate(limit int, s string) string {
 		return s
 	}
 
-	// Truncate while validating UTF-8.
+	// The builder holds the valid prefix before the first invalid byte, and
+	// count includes its runes. Skip malformed bytes without counting them
+	// while copying the remaining valid runes up to the limit.
 	for i := 0; i < len(s) && count < limit; {
 		c := s[i]
 		if c < utf8.RuneSelf {
